@@ -16,12 +16,6 @@ This project requires **Python 3.8+** and the following libraries:
 * `roboticstoolbox-python` (UR5 kinematic model and analytical Jacobian)
 * `spatialmath-python` (3D spatial transformations)
 
-### Installation
-Install all required dependencies via `pip`:
-```bash
-pip install numpy matplotlib roboticstoolbox-python spatialmath-python
-```
-
 ## Usage
 Run the main script from your terminal:
 ```bash
@@ -39,5 +33,6 @@ python main.py
 * `README.md` — Project documentation and setup instructions.
 
 ## Authors
-* [Tu Nombre]
-* [Nombre de tu compañera]
+* Rocío Marín 100522982
+* Miriam Redondo 100523134
+* Iris Valverde 100496714
