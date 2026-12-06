@@ -2,6 +2,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 import roboticstoolbox as rtb
+from spatialmath import SE3
 
 # =======================================
 # Part 1: Mathematical formulation in 3D 
@@ -87,6 +88,41 @@ def modulated_ds_multi(x, x_target, obstacles, v_max=0.45):
     x_dot_mod = (x_dot_mod / speed) * v_max
 
   return x_dot_mod
+
+
+def damped_inverse_kinematics(jacobian, cartesian_velocity, damping=0.05):
+  """Compute joint velocity with damped least squares near kinematic singularities."""
+  regularized_matrix = (
+      jacobian @ jacobian.T
+      + damping**2 * np.eye(jacobian.shape[0])
+  )
+  return jacobian.T @ np.linalg.solve(regularized_matrix, cartesian_velocity)
+
+
+def prompt_for_target(robot_name, default_target=None):
+  if default_target is None:
+    prompt = f"{robot_name} target X Y Z (press ENTER to exit): "
+  else:
+    prompt = (
+        f"{robot_name} target X Y Z "
+        f"[default {np.round(default_target, 3)}]: "
+    )
+
+  while True:
+    entered = input(prompt).strip()
+    if not entered:
+      return None if default_target is None else default_target.copy()
+
+    try:
+      coordinates = np.array([float(value) for value in entered.split()])
+    except ValueError:
+      print("Enter three finite numbers separated by spaces.")
+      continue
+
+    if coordinates.shape != (3,) or not np.all(np.isfinite(coordinates)):
+      print("Enter three finite numbers separated by spaces.")
+      continue
+    return coordinates
 
 
 # ====================================================
@@ -332,11 +368,287 @@ def run_interactive_robot_simulation():
     print("Simulation finished correctly")
 
 
+def run_multi_agent_simulation():
+  print("\n--- Simulation 3: Mutual Avoidance (Two UR5 End Effectors) ---")
+  q_initial = np.array(
+      [0.2, -np.pi / 2.2, np.pi / 2.2, -np.pi / 2, -np.pi / 2, 0.0]
+  )
+  robot_1 = rtb.models.DH.UR5()
+  robot_2 = rtb.models.DH.UR5()
+  robot_1.base = SE3(0.65, 0.0, 0.0)
+  robot_2.base = SE3(-0.65, 0.0, 0.0) * SE3.Rz(np.pi)
+  q_1 = q_initial.copy()
+  q_2 = q_initial.copy()
+  robot_1.q = q_1
+  robot_2.q = q_2
+
+  x_1 = robot_1.fkine(q_1).t
+  x_2 = robot_2.fkine(q_2).t
+  target_1 = x_2.copy()
+  target_2 = x_1.copy()
+
+  safety_radius = 0.14
+  passing_distance = 0.50
+  passing_height = 0.10
+  fade_distance = 0.20
+  dt = 0.025
+  max_steps = 1200
+  colors = ("tab:blue", "tab:orange")
+  static_obstacles = [
+      {"center": np.array([0.35, 0.15, 0.35]), "radius": 0.09},
+      {"center": np.array([0.35, -0.15, 0.40]), "radius": 0.08},
+  ]
+
+  plt.ion()
+  fig = plt.figure(figsize=(10, 7))
+  ax = fig.add_subplot(111, projection="3d")
+  ax.set_xlim([-1.0, 1.0])
+  ax.set_ylim([-0.8, 0.8])
+  ax.set_zlim([0.0, 1.0])
+  ax.set_xlabel("X (m)")
+  ax.set_ylabel("Y (m)")
+  ax.set_zlabel("Z (m)")
+  ax.set_title("Two UR5 Arms: Reciprocal End-Effector Avoidance")
+
+  sphere_u, sphere_v = np.mgrid[0 : 2 * np.pi : 16j, 0 : np.pi : 10j]
+  for obstacle in static_obstacles:
+    center, radius = obstacle["center"], obstacle["radius"]
+    ax.plot_surface(
+        center[0] + radius * np.cos(sphere_u) * np.sin(sphere_v),
+        center[1] + radius * np.sin(sphere_u) * np.sin(sphere_v),
+        center[2] + radius * np.cos(sphere_v),
+        color="r",
+        alpha=0.3,
+    )
+
+  ax.scatter(*robot_1.base.t, color=colors[0], marker="s", s=55, label="UR5 1 base")
+  ax.scatter(*robot_2.base.t, color=colors[1], marker="s", s=55, label="UR5 2 base")
+  target_marker_1 = ax.scatter(
+      *target_1, color=colors[0], marker="*", s=150, label="UR5 1 target"
+  )
+  target_marker_2 = ax.scatter(
+      *target_2, color=colors[1], marker="*", s=150, label="UR5 2 target"
+  )
+
+  points_1 = np.array([frame.t for frame in robot_1.fkine_all(q_1)])
+  points_2 = np.array([frame.t for frame in robot_2.fkine_all(q_2)])
+  (arm_line_1,) = ax.plot(
+      points_1[:, 0],
+      points_1[:, 1],
+      points_1[:, 2],
+      "o-",
+      color=colors[0],
+      linewidth=4,
+      markersize=5,
+      label="UR5 1",
+  )
+  (arm_line_2,) = ax.plot(
+      points_2[:, 0],
+      points_2[:, 1],
+      points_2[:, 2],
+      "o-",
+      color=colors[1],
+      linewidth=4,
+      markersize=5,
+      label="UR5 2",
+  )
+  (path_line_1,) = ax.plot([], [], [], color=colors[0], alpha=0.55)
+  (path_line_2,) = ax.plot([], [], [], color=colors[1], alpha=0.55)
+  (end_effector_1,) = ax.plot(
+      [x_1[0]], [x_1[1]], [x_1[2]], "o", color=colors[0], markersize=9
+  )
+  (end_effector_2,) = ax.plot(
+      [x_2[0]], [x_2[1]], [x_2[2]], "o", color=colors[1], markersize=9
+  )
+  separation_text = ax.text2D(
+      0.02, 0.96, "", transform=ax.transAxes
+  )
+  ax.legend(loc="upper left")
+
+  path_1 = [x_1.copy()]
+  path_2 = [x_2.copy()]
+  previous_velocity_1 = np.zeros_like(q_1)
+  previous_velocity_2 = np.zeros_like(q_2)
+  plt.pause(0.001)
+
+  try:
+    while plt.fignum_exists(fig.number):
+      min_separation = float("inf")
+      reached_targets = False
+
+      for step in range(max_steps):
+        if not plt.fignum_exists(fig.number):
+          break
+
+        x_1 = robot_1.fkine(q_1).t
+        x_2 = robot_2.fkine(q_2).t
+        separation = np.linalg.norm(x_1 - x_2)
+        min_separation = min(min_separation, separation)
+        error_1 = np.linalg.norm(x_1 - target_1)
+        error_2 = np.linalg.norm(x_2 - target_2)
+        if error_1 < 0.02 and error_2 < 0.02:
+          reached_targets = True
+          break
+
+        passing_activation = np.clip(
+            (passing_distance - separation)
+            / (passing_distance - safety_radius),
+            0.0,
+            1.0,
+        )
+        command_target_1 = target_1.copy()
+        command_target_2 = target_2.copy()
+        command_target_1[2] += (
+            passing_height
+            * passing_activation
+            * min(1.0, error_1 / fade_distance)
+        )
+        command_target_2[2] -= (
+            passing_height
+            * passing_activation
+            * min(1.0, error_2 / fade_distance)
+        )
+
+        dynamic_obstacle_for_1 = {
+            "center": x_2,
+            "radius": safety_radius,
+        }
+        dynamic_obstacle_for_2 = {
+            "center": x_1,
+            "radius": safety_radius,
+        }
+        velocity_1 = modulated_ds_multi(
+            x_1,
+            command_target_1,
+            static_obstacles + [dynamic_obstacle_for_1],
+            v_max=0.3,
+        )
+        velocity_2 = modulated_ds_multi(
+            x_2,
+            command_target_2,
+            static_obstacles + [dynamic_obstacle_for_2],
+            v_max=0.3,
+        )
+        q_dot_1 = damped_inverse_kinematics(
+            robot_1.jacob0(q_1)[:3, :], velocity_1
+        )
+        q_dot_2 = damped_inverse_kinematics(
+            robot_2.jacob0(q_2)[:3, :], velocity_2
+        )
+
+        max_joint_speed = 1.0
+        max_velocity_change = 8.0 * dt
+        q_dot_1 = np.clip(
+            q_dot_1,
+            previous_velocity_1 - max_velocity_change,
+            previous_velocity_1 + max_velocity_change,
+        )
+        q_dot_2 = np.clip(
+            q_dot_2,
+            previous_velocity_2 - max_velocity_change,
+            previous_velocity_2 + max_velocity_change,
+        )
+        for q_dot in (q_dot_1, q_dot_2):
+          speed = np.linalg.norm(q_dot)
+          if speed > max_joint_speed:
+            q_dot *= max_joint_speed / speed
+
+        q_1 += q_dot_1 * dt
+        q_2 += q_dot_2 * dt
+        robot_1.q = q_1
+        robot_2.q = q_2
+        previous_velocity_1 = q_dot_1
+        previous_velocity_2 = q_dot_2
+        path_1.append(x_1.copy())
+        path_2.append(x_2.copy())
+
+        if step % 4 == 0:
+          points_1 = np.array([frame.t for frame in robot_1.fkine_all(q_1)])
+          points_2 = np.array([frame.t for frame in robot_2.fkine_all(q_2)])
+          arm_line_1.set_data_3d(
+              points_1[:, 0], points_1[:, 1], points_1[:, 2]
+          )
+          arm_line_2.set_data_3d(
+              points_2[:, 0], points_2[:, 1], points_2[:, 2]
+          )
+          path_array_1 = np.array(path_1)
+          path_array_2 = np.array(path_2)
+          path_line_1.set_data_3d(
+              path_array_1[:, 0], path_array_1[:, 1], path_array_1[:, 2]
+          )
+          path_line_2.set_data_3d(
+              path_array_2[:, 0], path_array_2[:, 1], path_array_2[:, 2]
+          )
+          current_1 = robot_1.fkine(q_1).t
+          current_2 = robot_2.fkine(q_2).t
+          end_effector_1.set_data_3d(
+              [current_1[0]], [current_1[1]], [current_1[2]]
+          )
+          end_effector_2.set_data_3d(
+              [current_2[0]], [current_2[1]], [current_2[2]]
+          )
+          separation_text.set_text(
+              f"End-effector separation: "
+              f"{np.linalg.norm(current_1 - current_2):.3f} m"
+          )
+          plt.pause(0.001)
+
+      if not plt.fignum_exists(fig.number):
+        break
+
+      if reached_targets:
+        print(f"Both targets reached after {step} steps.")
+      else:
+        print("Both targets were not reached before the step limit.")
+      print(
+          f"Minimum end-effector separation: {min_separation:.4f} m "
+          f"(desired minimum: {safety_radius:.2f} m)"
+      )
+
+      next_target_1 = next_target_2 = None
+      while True:
+        try:
+          next_target_1 = prompt_for_target("New UR5 1", None)
+          if next_target_1 is None:
+            break
+          next_target_2 = prompt_for_target("New UR5 2", None)
+        except (KeyboardInterrupt, EOFError):
+          next_target_2 = None
+        if next_target_2 is None:
+          break
+
+        if np.linalg.norm(next_target_1 - next_target_2) <= safety_radius:
+          print(f"Goals must be more than {safety_radius:.2f} m apart.")
+          continue
+        if any(
+            np.linalg.norm(goal - obstacle["center"]) <= obstacle["radius"]
+            for goal in (next_target_1, next_target_2)
+            for obstacle in static_obstacles
+        ):
+          print("Goals must be outside the obstacles.")
+          continue
+        break
+      if next_target_1 is None or next_target_2 is None:
+        break
+
+      target_1 = next_target_1
+      target_2 = next_target_2
+      target_marker_1._offsets3d = (
+          [target_1[0]], [target_1[1]], [target_1[2]]
+      )
+      target_marker_2._offsets3d = (
+          [target_2[0]], [target_2[1]], [target_2[2]]
+      )
+  finally:
+    plt.ioff()
+    plt.close(fig)
+
+
 if __name__ == "__main__":
   try:
-    # Run geometric simulation first, followed by interactive UR5 arm control
     run_geometric_simulation()
     run_interactive_robot_simulation()
+    run_multi_agent_simulation()
   except KeyboardInterrupt:
     plt.close("all")
     sys.exit(0)
