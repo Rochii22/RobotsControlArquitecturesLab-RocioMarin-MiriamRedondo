@@ -92,14 +92,18 @@ def modulated_ds_multi(x, x_target, obstacles, v_max=0.45):
 
 def damped_inverse_kinematics(jacobian, cartesian_velocity, damping=0.05):
   """Compute joint velocity with damped least squares near kinematic singularities."""
+  # Construct regularized matrix (J * J^T + lambda^2 * I) to ensure invertibility
   regularized_matrix = (
       jacobian @ jacobian.T
       + damping**2 * np.eye(jacobian.shape[0])
   )
+  # Solve linear system and project back to joint space via J^T
   return jacobian.T @ np.linalg.solve(regularized_matrix, cartesian_velocity)
 
 
 def prompt_for_target(robot_name, default_target=None):
+  """Prompt the user via terminal for a valid 3D Cartesian target coordinate."""
+  # Format prompt message depending on whether a fallback default target is provided
   if default_target is None:
     prompt = f"{robot_name} target X Y Z (press ENTER to exit): "
   else:
@@ -110,15 +114,18 @@ def prompt_for_target(robot_name, default_target=None):
 
   while True:
     entered = input(prompt).strip()
+    # Handle empty input: exit if no default exists, otherwise return a copy of the default
     if not entered:
       return None if default_target is None else default_target.copy()
 
+    # Attempt to parse space-separated input strings into a float array
     try:
       coordinates = np.array([float(value) for value in entered.split()])
     except ValueError:
       print("Enter three finite numbers separated by spaces.")
       continue
 
+    # Validate that input consists of exactly 3 finite numbers
     if coordinates.shape != (3,) or not np.all(np.isfinite(coordinates)):
       print("Enter three finite numbers separated by spaces.")
       continue
@@ -368,13 +375,19 @@ def run_interactive_robot_simulation():
     print("Simulation finished correctly")
 
 
+# =========================================================
+# Part 4: Mutual Avoidance Simulation (Dual UR5 Arms)
+# =========================================================
+
 def run_multi_agent_simulation():
   print("\n--- Simulation 3: Mutual Avoidance (Two UR5 End Effectors) ---")
+  # Initialize two 6-DOF UR5 manipulators facing each other in a shared workspace
   q_initial = np.array(
       [0.2, -np.pi / 2.2, np.pi / 2.2, -np.pi / 2, -np.pi / 2, 0.0]
   )
   robot_1 = rtb.models.DH.UR5()
   robot_2 = rtb.models.DH.UR5()
+  # Place robot bases symmetrically along the X-axis, rotating robot 2 by 180 degrees
   robot_1.base = SE3(0.65, 0.0, 0.0)
   robot_2.base = SE3(-0.65, 0.0, 0.0) * SE3.Rz(np.pi)
   q_1 = q_initial.copy()
@@ -382,11 +395,13 @@ def run_multi_agent_simulation():
   robot_1.q = q_1
   robot_2.q = q_2
 
+  # Compute initial end-effector positions and assign swapped initial targets
   x_1 = robot_1.fkine(q_1).t
   x_2 = robot_2.fkine(q_2).t
   target_1 = x_2.copy()
   target_2 = x_1.copy()
 
+  # Define reciprocal avoidance parameters, time step, and static workspace obstacles
   safety_radius = 0.14
   passing_distance = 0.50
   passing_height = 0.10
@@ -399,6 +414,7 @@ def run_multi_agent_simulation():
       {"center": np.array([0.35, -0.15, 0.40]), "radius": 0.08},
   ]
 
+  # Enable interactive plotting and configure 3D workspace axes
   plt.ion()
   fig = plt.figure(figsize=(10, 7))
   ax = fig.add_subplot(111, projection="3d")
@@ -410,6 +426,7 @@ def run_multi_agent_simulation():
   ax.set_zlabel("Z (m)")
   ax.set_title("Two UR5 Arms: Reciprocal End-Effector Avoidance")
 
+  # Render static spherical obstacles once outside the control loop
   sphere_u, sphere_v = np.mgrid[0 : 2 * np.pi : 16j, 0 : np.pi : 10j]
   for obstacle in static_obstacles:
     center, radius = obstacle["center"], obstacle["radius"]
@@ -421,6 +438,7 @@ def run_multi_agent_simulation():
         alpha=0.3,
     )
 
+  # Plot static base markers and dynamic target stars for both manipulators
   ax.scatter(*robot_1.base.t, color=colors[0], marker="s", s=55, label="UR5 1 base")
   ax.scatter(*robot_2.base.t, color=colors[1], marker="s", s=55, label="UR5 2 base")
   target_marker_1 = ax.scatter(
@@ -430,6 +448,7 @@ def run_multi_agent_simulation():
       *target_2, color=colors[1], marker="*", s=150, label="UR5 2 target"
   )
 
+  # Initialize dynamic graphical handles for arm links, trajectories, and end-effectors
   points_1 = np.array([frame.t for frame in robot_1.fkine_all(q_1)])
   points_2 = np.array([frame.t for frame in robot_2.fkine_all(q_2)])
   (arm_line_1,) = ax.plot(
@@ -465,6 +484,7 @@ def run_multi_agent_simulation():
   )
   ax.legend(loc="upper left")
 
+  # Initialize trajectory histories and previous joint velocities for acceleration clamping
   path_1 = [x_1.copy()]
   path_2 = [x_2.copy()]
   previous_velocity_1 = np.zeros_like(q_1)
@@ -472,24 +492,30 @@ def run_multi_agent_simulation():
   plt.pause(0.001)
 
   try:
+    # Main interactive loop: executes until the figure window is closed or user exits
     while plt.fignum_exists(fig.number):
       min_separation = float("inf")
       reached_targets = False
 
+      # Closed-loop simulation steps toward the assigned targets
       for step in range(max_steps):
         if not plt.fignum_exists(fig.number):
           break
 
+        # Query current Cartesian positions and calculate inter-agent separation
         x_1 = robot_1.fkine(q_1).t
         x_2 = robot_2.fkine(q_2).t
         separation = np.linalg.norm(x_1 - x_2)
         min_separation = min(min_separation, separation)
         error_1 = np.linalg.norm(x_1 - target_1)
         error_2 = np.linalg.norm(x_2 - target_2)
+
+        # Terminate control loop if both end-effectors are within 2 cm of their goals
         if error_1 < 0.02 and error_2 < 0.02:
           reached_targets = True
           break
 
+        # Compute symmetric Z-axis passing offset to prevent deadlocks when crossing paths
         passing_activation = np.clip(
             (passing_distance - separation)
             / (passing_distance - safety_radius),
@@ -498,6 +524,7 @@ def run_multi_agent_simulation():
         )
         command_target_1 = target_1.copy()
         command_target_2 = target_2.copy()
+        # Fade out the vertical offset as each end-effector approaches its final goal
         command_target_1[2] += (
             passing_height
             * passing_activation
@@ -509,6 +536,7 @@ def run_multi_agent_simulation():
             * min(1.0, error_2 / fade_distance)
         )
 
+        # Model the opposing end-effector as a dynamic spherical obstacle
         dynamic_obstacle_for_1 = {
             "center": x_2,
             "radius": safety_radius,
@@ -517,6 +545,8 @@ def run_multi_agent_simulation():
             "center": x_1,
             "radius": safety_radius,
         }
+
+        # Evaluate modulated Cartesian velocities combining static and dynamic obstacles
         velocity_1 = modulated_ds_multi(
             x_1,
             command_target_1,
@@ -529,6 +559,8 @@ def run_multi_agent_simulation():
             static_obstacles + [dynamic_obstacle_for_2],
             v_max=0.3,
         )
+
+        # Compute joint velocities via damped least-squares inverse kinematics
         q_dot_1 = damped_inverse_kinematics(
             robot_1.jacob0(q_1)[:3, :], velocity_1
         )
@@ -536,6 +568,7 @@ def run_multi_agent_simulation():
             robot_2.jacob0(q_2)[:3, :], velocity_2
         )
 
+        # Apply joint acceleration limits and cap maximum joint velocity norm
         max_joint_speed = 1.0
         max_velocity_change = 8.0 * dt
         q_dot_1 = np.clip(
@@ -553,6 +586,7 @@ def run_multi_agent_simulation():
           if speed > max_joint_speed:
             q_dot *= max_joint_speed / speed
 
+        # Integrate joint states, update robot models, and record trajectory history
         q_1 += q_dot_1 * dt
         q_2 += q_dot_2 * dt
         robot_1.q = q_1
@@ -562,6 +596,7 @@ def run_multi_agent_simulation():
         path_1.append(x_1.copy())
         path_2.append(x_2.copy())
 
+        # Refresh 3D graphical elements every 4 control steps for smooth rendering
         if step % 4 == 0:
           points_1 = np.array([frame.t for frame in robot_1.fkine_all(q_1)])
           points_2 = np.array([frame.t for frame in robot_2.fkine_all(q_2)])
@@ -596,6 +631,7 @@ def run_multi_agent_simulation():
       if not plt.fignum_exists(fig.number):
         break
 
+      # Report convergence status and minimum separation distance achieved
       if reached_targets:
         print(f"Both targets reached after {step} steps.")
       else:
@@ -605,6 +641,7 @@ def run_multi_agent_simulation():
           f"(desired minimum: {safety_radius:.2f} m)"
       )
 
+      # Prompt user for new target coordinates and validate mutual and obstacle clearances
       next_target_1 = next_target_2 = None
       while True:
         try:
@@ -617,9 +654,11 @@ def run_multi_agent_simulation():
         if next_target_2 is None:
           break
 
+        # Ensure new goals are separated by at least the safety radius
         if np.linalg.norm(next_target_1 - next_target_2) <= safety_radius:
           print(f"Goals must be more than {safety_radius:.2f} m apart.")
           continue
+        # Ensure neither goal lies inside a static obstacle
         if any(
             np.linalg.norm(goal - obstacle["center"]) <= obstacle["radius"]
             for goal in (next_target_1, next_target_2)
@@ -631,6 +670,7 @@ def run_multi_agent_simulation():
       if next_target_1 is None or next_target_2 is None:
         break
 
+      # Update active target coordinates and refresh plot markers for the next iteration
       target_1 = next_target_1
       target_2 = next_target_2
       target_marker_1._offsets3d = (
@@ -640,15 +680,22 @@ def run_multi_agent_simulation():
           [target_2[0]], [target_2[1]], [target_2[2]]
       )
   finally:
+    # Disable interactive plotting mode and close figure on exit
     plt.ioff()
     plt.close(fig)
 
 
+# =======================================
+# Main Execution Entry Point
+# =======================================
+
 if __name__ == "__main__":
   try:
+    # Run the three simulations sequentially: 3D trajectories, single UR5, and dual UR5
     run_geometric_simulation()
     run_interactive_robot_simulation()
     run_multi_agent_simulation()
   except KeyboardInterrupt:
+    # Cleanly close all open plot windows upon user interrupt (Ctrl+C)
     plt.close("all")
     sys.exit(0)
